@@ -59,13 +59,13 @@
   .hold:disabled { opacity: .35; }
   .hold * { pointer-events: none; }
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  input, select { -webkit-user-select: text; user-select: text; }
+  input, select, #diag { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 </style>
 </head>
 <body>
 
 <header>
-  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.4</small></h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.6</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -107,6 +107,7 @@
     <div id="status"></div>
   </div>
   <button id="play" disabled>▶ Play</button>
+  <button id="copyDiag" style="display:none;margin-top:8px;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:15px">📋 Copy diagnostics</button>
   <pre id="diag" style="display:none;font-size:11px;color:var(--dim);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin:8px 0 0;max-height:120px;overflow:auto;white-space:pre-wrap"></pre>
 </main>
 
@@ -179,8 +180,19 @@ refreshLabels(); refreshEngine();
 $("diagOn").checked = store.get("diag", "0") === "1";
 $("audioFix").checked = store.get("afix", "0") === "1";
 $("audioFix").onchange = e => store.set("afix", e.target.checked ? "1" : "0");
-$("diag").style.display = $("diagOn").checked ? "" : "none";
-$("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); $("diag").style.display = e.target.checked ? "" : "none"; };
+function showDiag(on) { $("diag").style.display = on ? "" : "none"; $("copyDiag").style.display = on ? "" : "none"; }
+showDiag($("diagOn").checked);
+$("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); showDiag(e.target.checked); };
+$("copyDiag").onclick = async () => {
+  const text = "Live Translator v1.6 diagnostics\n" + $("diag").textContent;
+  try { await navigator.clipboard.writeText(text); $("copyDiag").textContent = "✅ Copied. Paste it in the chat"; }
+  catch (e) {   // fallback: select the text so it can be copied by hand
+    const r = document.createRange(); r.selectNodeContents($("diag"));
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    $("copyDiag").textContent = "Text selected. Tap Copy in the menu";
+  }
+  setTimeout(() => { $("copyDiag").textContent = "📋 Copy diagnostics"; }, 2500);
+};
 
 // ---------- Status line ----------
 function status(msg, kind) {
@@ -209,6 +221,18 @@ function log(msg) {
 }
 
 // iPhone: let the mic and the speaker share the audio session (Safari 16.4+).
+let actx = null;
+function wakeAudio() {   // play 0.05 s of silence to reset the iPhone's sound system
+  if (!$("audioFix").checked) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    actx.resume();
+    const s = actx.createBufferSource();
+    s.buffer = actx.createBuffer(1, 1103, 22050);
+    s.connect(actx.destination); s.start(0);
+    log("audio wake (silent clip)");
+  } catch (e) { log("audio wake failed: " + e.message); }
+}
 function setAudioSession(type) {
   if (!$("audioFix").checked) return;
   try { if (navigator.audioSession) { navigator.audioSession.type = type; log("audioSession=" + type); } } catch (e) {}
@@ -229,6 +253,7 @@ function startListening(direction, btn) {
   $("play").disabled = true; $("play").textContent = "▶ Play";
   status("");
   try { speechSynthesis.cancel(); } catch (e) {}
+  wakeAudio();
   setAudioSession("play-and-record");
   launch(from);
 }
@@ -239,13 +264,19 @@ function launch(from) {
   const id = turnId;
   gotStart = false;
   rec = makeRec(from, id);
-  try { rec.start(); log("start()"); } catch (e) { log("start() threw: " + e.message); }
+  try { rec.start(); log("start()"); }
+  catch (e) {   // still busy from last time: replace it with a fresh one
+    log("start() threw: " + e.message + " → new recognizer");
+    try { shared.abort(); } catch (x) {}
+    shared = null; rec = makeRec(from, id);
+    try { rec.start(); log("start() (fresh)"); } catch (x) { log("start() failed again: " + x.message); }
+  }
   clearTimeout(startWatch);
   startWatch = setTimeout(() => {
     if (id !== turnId || gotStart || turnDone) return;
     log("no start event in 2s");
     try { rec.abort(); } catch (e) {}
-    if (!retried) { retried = true; log("retry with fresh recognizer"); launch(from); return; }
+    if (!retried) { retried = true; shared = null; log("retry with fresh recognizer"); launch(from); return; }
     fatal = true;
     status("Microphone is stuck (iPhone bug after playing sound). Pull down to reload the page, then try again.", "err");
     endTurn();
@@ -254,8 +285,10 @@ function launch(from) {
 
 // iPhone Safari is unreliable with continuous listening, so we listen one
 // phrase at a time and restart automatically while the button is still held.
+let shared = null;
 function makeRec(from, id) {
-  const r = new SR();
+  if (!shared) { shared = new SR(); log("recognizer created (reused from now on)"); }
+  const r = shared;
   r.lang = from.speech;
   r.continuous = false;
   r.interimResults = true;
