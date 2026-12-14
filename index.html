@@ -65,7 +65,7 @@
 <body>
 
 <header>
-  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.7</small></h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.8</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -97,6 +97,9 @@
     <label for="apiKey">Google Cloud Translation API key</label>
     <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off">
     <div class="hint">Saved on this phone only. First 500,000 characters per month free, then US$20 per million.</div>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="autoReset" style="width:auto;margin-right:8px">Auto-reset after each turn (fixes iPhone "works only once")</label>
   </div>
   <div class="row">
     <label><input type="checkbox" id="audioFix" style="width:auto;margin-right:8px">iPhone audio fix (test on/off)</label>
@@ -186,12 +189,14 @@ $("gearBtn").onclick = () => $("settings").classList.toggle("open");
 refreshLabels(); refreshEngine();
 $("diagOn").checked = store.get("diag", "0") === "1";
 $("audioFix").checked = store.get("afix", "0") === "1";
+$("autoReset").checked = store.get("autoreset", "1") === "1";
+$("autoReset").onchange = e => store.set("autoreset", e.target.checked ? "1" : "0");
 $("audioFix").onchange = e => store.set("afix", e.target.checked ? "1" : "0");
 function showDiag(on) { $("diag").style.display = on ? "" : "none"; $("copyDiag").style.display = on ? "" : "none"; }
 showDiag($("diagOn").checked);
 $("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); showDiag(e.target.checked); };
 $("copyDiag").onclick = async () => {
-  const text = "Live Translator v1.7 diagnostics\n" + $("diag").textContent;
+  const text = "Live Translator v1.8 diagnostics\n" + $("diag").textContent;
   try { await navigator.clipboard.writeText(text); $("copyDiag").textContent = "✅ Copied. Paste it in the chat"; }
   catch (e) {   // fallback: select the text so it can be copied by hand
     const r = document.createRange(); r.selectNodeContents($("diag"));
@@ -332,6 +337,7 @@ function endTurn() {
     if (!$("status").textContent || /^Listening\./.test($("status").textContent))
       status("Didn't catch that. Try again and speak after the button lights up.", "warn");
     $("original").textContent = "Press a button below and speak.";
+    resetPage("after empty turn");
     return;
   }
   status("");
@@ -422,6 +428,7 @@ async function doTranslate(text, t) {
     $("translation").textContent = "";
     status(e.message || "Translation failed.", "err");
   }
+  resetPage("after translation");
 }
 
 // ---------- Speaking (waits for tap) ----------
@@ -448,11 +455,50 @@ $("play").onclick = () => {
     const v = pickVoice(lastResult.lang);
     if (v) u.voice = v;
     u.rate = 0.95;
-    u.onend = () => { log("speech finished"); setAudioSession("auto"); };
+    u.onend = () => { log("speech finished"); setAudioSession("auto"); resetPage("after playback"); };
     speechSynthesis.speak(u);
+    // Backup in case the iPhone never reports the end: check every 0.5 s whether it's still speaking.
+    const began = Date.now();
+    const poll = setInterval(() => {
+      if (Date.now() - began < 800) return;
+      if (!speechSynthesis.speaking || Date.now() - began > 60000) { clearInterval(poll); resetPage("after playback (check)"); }
+    }, 500);
     $("play").textContent = "🔁 Replay";
   } catch (e) { status("This phone can't speak the translation.", "err"); }
 };
+
+// ---------- Auto-reset ----------
+// iPhone Safari only listens properly once per page load (Google's own demo
+// does the same). So after each turn we save what's on screen, reload the
+// page, and put it all back. The next press then gets a fresh microphone.
+let resetting = false;
+function resetPage(reason) {
+  if (!$("autoReset").checked || resetting) return;
+  resetting = true;
+  log("auto-reset (" + reason + ")");
+  try {
+    sessionStorage.setItem("lt_state", JSON.stringify({
+      at: Date.now(), who: $("who").textContent, original: $("original").textContent,
+      translation: $("translation").textContent, status: $("status").textContent,
+      statusKind: $("status").className, last: lastResult, play: $("play").textContent,
+      diag: $("diag").textContent
+    }));
+  } catch (e) { log("could not save screen: " + e.message); }
+  $("holdMe").disabled = true; $("holdThem").disabled = true;
+  setTimeout(() => location.reload(), 150);
+}
+(function restore() {
+  let s = null;
+  try { s = JSON.parse(sessionStorage.getItem("lt_state") || "null"); sessionStorage.removeItem("lt_state"); } catch (e) {}
+  if (!s) return;
+  $("diag").textContent = s.diag || "";
+  $("who").textContent = s.who; $("original").textContent = s.original;
+  $("translation").textContent = s.translation;
+  status(s.status, s.statusKind);
+  if (s.last) { lastResult = s.last; $("play").disabled = false; $("play").textContent = s.play || "▶ Play"; }
+  t0log = 0;
+  log("page reset done in " + ((Date.now() - s.at) / 1000).toFixed(2) + " s, mic is fresh");
+})();
 </script>
 </body>
 </html>
