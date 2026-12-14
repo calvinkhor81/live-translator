@@ -62,7 +62,7 @@
 <body>
 
 <header>
-  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.1</small></h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.2</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -88,6 +88,9 @@
     <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off">
     <div class="hint">Saved on this phone only. First 500,000 characters per month free, then US$20 per million.</div>
   </div>
+  <div class="row">
+    <label><input type="checkbox" id="diagOn" style="width:auto;margin-right:8px">Show diagnostics (for troubleshooting)</label>
+  </div>
 </div>
 
 <main>
@@ -98,6 +101,7 @@
     <div id="status"></div>
   </div>
   <button id="play" disabled>▶ Play</button>
+  <pre id="diag" style="display:none;font-size:11px;color:var(--dim);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin:8px 0 0;max-height:120px;overflow:auto;white-space:pre-wrap"></pre>
 </main>
 
 <div class="talk">
@@ -166,6 +170,9 @@ $("engFree").onclick = () => { engine = "free"; store.set("engine", engine); ref
 $("engPaid").onclick = () => { engine = "paid"; store.set("engine", engine); refreshEngine(); };
 $("gearBtn").onclick = () => $("settings").classList.toggle("open");
 refreshLabels(); refreshEngine();
+$("diagOn").checked = store.get("diag", "0") === "1";
+$("diag").style.display = $("diagOn").checked ? "" : "none";
+$("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); $("diag").style.display = e.target.checked ? "" : "none"; };
 
 // ---------- Status line ----------
 function status(msg, kind) {
@@ -182,10 +189,26 @@ if (!SR) {
 }
 
 let rec = null, heard = "", holding = false, turn = null, releasedAt = 0;
+let committed = "", fatal = false, restarts = 0, activeBtn = null;
+let turnId = 0, turnDone = true, gotStart = false, retried = false, startWatch = 0, endWatch = 0;
+
+// ---- Diagnostics: event log with timings (Settings › Show diagnostics) ----
+let t0log = 0;
+function log(msg) {
+  const box = $("diag"); if (!box) return;
+  const t = t0log ? ((performance.now() - t0log) / 1000).toFixed(2) + "s " : "";
+  box.textContent = (t + msg + "\n" + box.textContent).split("\n").slice(0, 14).join("\n");
+}
+
+// iPhone: let the mic and the speaker share the audio session (Safari 16.4+).
+function setAudioSession(type) {
+  try { if (navigator.audioSession) { navigator.audioSession.type = type; log("audioSession=" + type); } } catch (e) {}
+}
 
 function startListening(direction, btn) {
   if (!SR || holding) return;
-  holding = true; heard = ""; turn = direction;
+  holding = true; heard = ""; committed = ""; fatal = false; restarts = 0; retried = false;
+  activeBtn = btn; turnDone = false; turnId++; t0log = performance.now();
   btn.classList.add("active");
   const from = direction === "me" ? LANGS[myLang.value] : LANGS[theirLang.value];
   const to   = direction === "me" ? LANGS[theirLang.value] : LANGS[myLang.value];
@@ -197,27 +220,50 @@ function startListening(direction, btn) {
   $("play").disabled = true; $("play").textContent = "▶ Play";
   status("");
   try { speechSynthesis.cancel(); } catch (e) {}
+  setAudioSession("play-and-record");
+  launch(from);
+}
 
-  committed = ""; fatal = false; restarts = 0; activeBtn = btn;
-  rec = makeRec(from);
-  try { rec.start(); } catch (e) { status("Couldn't start the microphone: " + e.message, "err"); }
+// Start one recognizer. If the phone never confirms it started (a known iPhone
+// bug after audio playback), kill it and try once more with a fresh one.
+function launch(from) {
+  const id = turnId;
+  gotStart = false;
+  rec = makeRec(from, id);
+  try { rec.start(); log("start()"); } catch (e) { log("start() threw: " + e.message); }
+  clearTimeout(startWatch);
+  startWatch = setTimeout(() => {
+    if (id !== turnId || gotStart || turnDone) return;
+    log("no start event in 2s");
+    try { rec.abort(); } catch (e) {}
+    if (!retried) { retried = true; log("retry with fresh recognizer"); launch(from); return; }
+    fatal = true;
+    status("Microphone is stuck (iPhone bug after playing sound). Pull down to reload the page, then try again.", "err");
+    endTurn();
+  }, 2000);
 }
 
 // iPhone Safari is unreliable with continuous listening, so we listen one
 // phrase at a time and restart automatically while the button is still held.
-let committed = "", fatal = false, restarts = 0, activeBtn = null;
-function makeRec(from) {
+function makeRec(from, id) {
   const r = new SR();
   r.lang = from.speech;
   r.continuous = false;
   r.interimResults = true;
+  const mine = () => id === turnId && !turnDone;   // ignore events from old recognizers
+  r.onstart = () => { if (mine()) { gotStart = true; log("onstart"); } };
+  r.onaudiostart = () => { if (mine()) { gotStart = true; log("audiostart"); } };
   r.onresult = ev => {
+    if (!mine()) return;
+    gotStart = true;
     let text = "";
     for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
     heard = (committed + " " + text.trim()).trim();
     $("original").textContent = heard || "Listening…";
   };
   r.onerror = ev => {
+    log("error: " + ev.error);
+    if (!mine()) return;
     if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
       fatal = true;
       status("Speech recognition blocked (" + ev.error + "). Check: open in Safari (not the Home Screen icon), " +
@@ -227,15 +273,13 @@ function makeRec(from) {
     else if (ev.error !== "no-speech" && ev.error !== "aborted") status("Listening error: " + ev.error, "err");
   };
   r.onend = () => {
+    log("onend");
+    if (!mine()) return;
     committed = heard;
     if (holding && !fatal && restarts < 30) {   // still held: keep listening
-      restarts++;
-      try { rec = makeRec(from); rec.start(); return; } catch (e) {}
+      restarts++; launch(from); return;
     }
-    if (holding) {   // phone stopped on its own while still held
-      holding = false; activeBtn && activeBtn.classList.remove("active"); releasedAt = performance.now();
-    }
-    finishTurn();
+    endTurn();
   };
   return r;
 }
@@ -245,15 +289,29 @@ function stopListening(btn) {
   holding = false;
   btn.classList.remove("active");
   releasedAt = performance.now();
+  log("released");
   $("original").textContent = heard || "…";
   try { rec && rec.stop(); } catch (e) {}
+  // If the phone never sends "end", finish anyway after 1.5 s.
+  const id = turnId;
+  clearTimeout(endWatch);
+  endWatch = setTimeout(() => {
+    if (id !== turnId || turnDone) return;
+    log("no end event in 1.5s, forcing");
+    try { rec.abort(); } catch (e) {}
+    if (!gotStart && !heard)
+      status("Microphone is stuck (iPhone bug after playing sound). Pull down to reload the page, then try again.", "err");
+    endTurn();
+  }, 1500);
 }
 
-let finished = false;
-function finishTurn() {
-  if (finished) return;
-  finished = true;
-  setTimeout(() => { finished = false; }, 300);
+function endTurn() {
+  if (turnDone) return;
+  turnDone = true;
+  clearTimeout(startWatch); clearTimeout(endWatch);
+  if (holding) { holding = false; releasedAt = performance.now(); }
+  activeBtn && activeBtn.classList.remove("active");
+  setAudioSession("auto");
   const text = heard;
   if (!text) {
     if (!$("status").textContent) status("Didn't catch that. Hold and speak again.", "warn");
@@ -339,11 +397,13 @@ $("play").onclick = () => {
   if (!lastResult) return;
   try {
     speechSynthesis.cancel();
+    setAudioSession("playback");
     const u = new SpeechSynthesisUtterance(lastResult.text);
     u.lang = lastResult.lang;
     const v = pickVoice(lastResult.lang);
     if (v) u.voice = v;
     u.rate = 0.95;
+    u.onend = () => { log("speech finished"); setAudioSession("auto"); };
     speechSynthesis.speak(u);
     $("play").textContent = "🔁 Replay";
   } catch (e) { status("This phone can't speak the translation.", "err"); }
