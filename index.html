@@ -3,7 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Translator">
 <meta name="theme-color" content="#0f1115">
 <title>Live Translator</title>
@@ -63,7 +62,7 @@
 <body>
 
 <header>
-  <h1>Live Translator</h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.1</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -178,6 +177,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 if (!SR) {
   status("This browser can't listen. Use Safari on iPhone or Chrome on Android.", "err");
   $("holdMe").disabled = true; $("holdThem").disabled = true;
+} else if (navigator.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)) {
+  status("Opened as a Home Screen app: iPhone may block listening here. If the buttons don't work, open the link in Safari instead.", "warn");
 }
 
 let rec = null, heard = "", holding = false, turn = null, releasedAt = 0;
@@ -197,30 +198,46 @@ function startListening(direction, btn) {
   status("");
   try { speechSynthesis.cancel(); } catch (e) {}
 
-  rec = new SR();
-  rec.lang = from.speech;
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.onresult = ev => {
+  committed = ""; fatal = false; restarts = 0; activeBtn = btn;
+  rec = makeRec(from);
+  try { rec.start(); } catch (e) { status("Couldn't start the microphone: " + e.message, "err"); }
+}
+
+// iPhone Safari is unreliable with continuous listening, so we listen one
+// phrase at a time and restart automatically while the button is still held.
+let committed = "", fatal = false, restarts = 0, activeBtn = null;
+function makeRec(from) {
+  const r = new SR();
+  r.lang = from.speech;
+  r.continuous = false;
+  r.interimResults = true;
+  r.onresult = ev => {
     let text = "";
     for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
-    heard = text.trim();
+    heard = (committed + " " + text.trim()).trim();
     $("original").textContent = heard || "Listening…";
   };
-  rec.onerror = ev => {
-    if (ev.error === "not-allowed" || ev.error === "service-not-allowed")
-      status("Microphone blocked. Allow microphone for this page in your browser settings.", "err");
-    else if (ev.error === "no-speech") status("Didn't hear anything. Hold and speak again.", "warn");
-    else if (ev.error === "network") status("No internet for speech recognition.", "err");
-    else if (ev.error !== "aborted") status("Listening error: " + ev.error, "err");
+  r.onerror = ev => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+      fatal = true;
+      status("Speech recognition blocked (" + ev.error + "). Check: open in Safari (not the Home Screen icon), " +
+             "allow the microphone, and turn on Dictation in Settings › General › Keyboard.", "err");
+    } else if (ev.error === "network") { fatal = true; status("No internet for speech recognition.", "err"); }
+    else if (ev.error === "audio-capture") { fatal = true; status("No microphone found (audio-capture).", "err"); }
+    else if (ev.error !== "no-speech" && ev.error !== "aborted") status("Listening error: " + ev.error, "err");
   };
-  rec.onend = () => {
-    if (holding) { // phone stopped listening on its own while still held
-      holding = false; btn.classList.remove("active"); releasedAt = performance.now();
+  r.onend = () => {
+    committed = heard;
+    if (holding && !fatal && restarts < 30) {   // still held: keep listening
+      restarts++;
+      try { rec = makeRec(from); rec.start(); return; } catch (e) {}
+    }
+    if (holding) {   // phone stopped on its own while still held
+      holding = false; activeBtn && activeBtn.classList.remove("active"); releasedAt = performance.now();
     }
     finishTurn();
   };
-  try { rec.start(); } catch (e) { status("Couldn't start the microphone.", "err"); }
+  return r;
 }
 
 function stopListening(btn) {
