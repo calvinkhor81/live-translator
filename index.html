@@ -57,12 +57,15 @@
   #holdMe { background: var(--me); } #holdThem { background: var(--them); }
   .hold.active { transform: scale(.96); filter: brightness(1.25); box-shadow: 0 0 0 4px rgba(255,255,255,.35) inset; }
   .hold:disabled { opacity: .35; }
+  .hold * { pointer-events: none; }
+  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  input, select { -webkit-user-select: text; user-select: text; }
 </style>
 </head>
 <body>
 
 <header>
-  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.2</small></h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.4</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -87,6 +90,9 @@
     <label for="apiKey">Google Cloud Translation API key</label>
     <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off">
     <div class="hint">Saved on this phone only. First 500,000 characters per month free, then US$20 per million.</div>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="audioFix" style="width:auto;margin-right:8px">iPhone audio fix (test on/off)</label>
   </div>
   <div class="row">
     <label><input type="checkbox" id="diagOn" style="width:auto;margin-right:8px">Show diagnostics (for troubleshooting)</label>
@@ -171,6 +177,8 @@ $("engPaid").onclick = () => { engine = "paid"; store.set("engine", engine); ref
 $("gearBtn").onclick = () => $("settings").classList.toggle("open");
 refreshLabels(); refreshEngine();
 $("diagOn").checked = store.get("diag", "0") === "1";
+$("audioFix").checked = store.get("afix", "0") === "1";
+$("audioFix").onchange = e => store.set("afix", e.target.checked ? "1" : "0");
 $("diag").style.display = $("diagOn").checked ? "" : "none";
 $("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); $("diag").style.display = e.target.checked ? "" : "none"; };
 
@@ -190,7 +198,7 @@ if (!SR) {
 
 let rec = null, heard = "", holding = false, turn = null, releasedAt = 0;
 let committed = "", fatal = false, restarts = 0, activeBtn = null;
-let turnId = 0, turnDone = true, gotStart = false, retried = false, startWatch = 0, endWatch = 0;
+let gotSound = false, results = 0, turnId = 0, turnDone = true, gotStart = false, retried = false, startWatch = 0, endWatch = 0;
 
 // ---- Diagnostics: event log with timings (Settings › Show diagnostics) ----
 let t0log = 0;
@@ -202,12 +210,13 @@ function log(msg) {
 
 // iPhone: let the mic and the speaker share the audio session (Safari 16.4+).
 function setAudioSession(type) {
+  if (!$("audioFix").checked) return;
   try { if (navigator.audioSession) { navigator.audioSession.type = type; log("audioSession=" + type); } } catch (e) {}
 }
 
 function startListening(direction, btn) {
   if (!SR || holding) return;
-  holding = true; heard = ""; committed = ""; fatal = false; restarts = 0; retried = false;
+  holding = true; cancelledHold = false; heard = ""; committed = ""; gotSound = false; results = 0; fatal = false; restarts = 0; retried = false;
   activeBtn = btn; turnDone = false; turnId++; t0log = performance.now();
   btn.classList.add("active");
   const from = direction === "me" ? LANGS[myLang.value] : LANGS[theirLang.value];
@@ -253,12 +262,17 @@ function makeRec(from, id) {
   const mine = () => id === turnId && !turnDone;   // ignore events from old recognizers
   r.onstart = () => { if (mine()) { gotStart = true; log("onstart"); } };
   r.onaudiostart = () => { if (mine()) { gotStart = true; log("audiostart"); } };
+  r.onsoundstart = () => { if (mine()) { gotSound = true; log("soundstart (mic hears sound)"); } };
+  r.onspeechstart = () => { if (mine()) { gotSound = true; log("speechstart (voice detected)"); } };
+  r.onnomatch = () => { if (mine()) log("nomatch"); };
   r.onresult = ev => {
     if (!mine()) return;
     gotStart = true;
     let text = "";
     for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
     heard = (committed + " " + text.trim()).trim();
+    gotSound = true; results++;
+    if (results === 1 || ev.results[ev.results.length - 1].isFinal) log("result: \"" + heard.slice(-40) + "\"");
     $("original").textContent = heard || "Listening…";
   };
   r.onerror = ev => {
@@ -289,7 +303,6 @@ function stopListening(btn) {
   holding = false;
   btn.classList.remove("active");
   releasedAt = performance.now();
-  log("released");
   $("original").textContent = heard || "…";
   try { rec && rec.stop(); } catch (e) {}
   // If the phone never sends "end", finish anyway after 1.5 s.
@@ -314,7 +327,10 @@ function endTurn() {
   setAudioSession("auto");
   const text = heard;
   if (!text) {
-    if (!$("status").textContent) status("Didn't catch that. Hold and speak again.", "warn");
+    log("turn ended with no words (sound heard: " + (gotSound ? "yes" : "no") + ")");
+    if (!$("status").textContent)
+      status(gotSound ? "Didn't catch that. Hold and speak again."
+                      : "Mic started but heard no sound. Check nothing else is using the mic, then pull down to reload.", "warn");
     $("original").textContent = "Hold a button below and speak.";
     return;
   }
@@ -322,9 +338,38 @@ function endTurn() {
   doTranslate(text, turn);
 }
 
+// Press handling. iPhone sometimes cancels a long press on its own (it thinks
+// you want to select text or scroll). If that happens we keep listening and
+// the next tap on the button stops it.
+let cancelledHold = false;
 function bindHold(btn, direction) {
-  btn.addEventListener("pointerdown", e => { e.preventDefault(); btn.setPointerCapture && btn.setPointerCapture(e.pointerId); startListening(direction, btn); });
-  ["pointerup", "pointercancel"].forEach(t => btn.addEventListener(t, () => stopListening(btn)));
+  const down = e => {
+    e.preventDefault();
+    if (holding && cancelledHold && activeBtn === btn) { log("tap to stop"); cancelledHold = false; stopListening(btn); return; }
+    startListening(direction, btn);
+    log("pressed (" + e.type + ")");
+  };
+  const up = e => {
+    e.preventDefault();
+    if (!holding || cancelledHold || activeBtn !== btn) return;
+    log("released (" + e.type + ")");
+    stopListening(btn);
+  };
+  const cancel = e => {
+    if (!holding || activeBtn !== btn) return;
+    cancelledHold = true;
+    log("iPhone cancelled the press (" + e.type + "), still listening");
+    status("Still listening. Tap the button again when you finish speaking.", "warn");
+  };
+  if ("ontouchstart" in window) {
+    btn.addEventListener("touchstart", down, { passive: false });
+    btn.addEventListener("touchend", up, { passive: false });
+    btn.addEventListener("touchcancel", cancel);
+  } else {
+    btn.addEventListener("pointerdown", down);
+    btn.addEventListener("pointerup", up);
+    btn.addEventListener("pointercancel", cancel);
+  }
   btn.addEventListener("contextmenu", e => e.preventDefault());
 }
 bindHold($("holdMe"), "me");
