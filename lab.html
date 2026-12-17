@@ -12,39 +12,55 @@
   .step { background: #1a1d24; border: 1px solid #2a2f3a; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   .step b { font-size: 15px; }
   .step p { margin: 6px 0 0; font-size: 14px; color: #c9cfda; line-height: 1.4; }
-  button { width: 100%; padding: 16px; font-size: 18px; font-weight: 700; border: none; border-radius: 12px;
-    background: #2f7df6; color: #fff; margin-bottom: 8px; }
-  button.busy { background: #e0a100; }
-  button.small { padding: 10px; font-size: 14px; font-weight: 500; background: #2a2f3a; margin: 0; }
+  button { width: 100%; padding: 16px; font-size: 18px; font-weight: 700; border: none; border-radius: 12px; color: #fff; }
+  button.small { padding: 10px; font-size: 14px; font-weight: 500; background: #2a2f3a; }
   button.small.on { background: #2f7df6; }
-  button:disabled { opacity: .45; }
+  button:disabled { opacity: .4; }
+  #me { background: #2f7df6; } #them { background: #18a058; }
+  button.busy { background: #e0a100 !important; opacity: 1; }
+  #play { background: #fff; color: #0f1115; margin-top: 8px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
-  #info { font-size: 13px; color: #9aa3b2; margin: 6px 0 10px; }
-  #score { font-size: 14px; margin: 8px 0; line-height: 1.5; }
+  select { width: 100%; font-size: 16px; padding: 8px; border-radius: 10px; background: #1a1d24; color: #f2f4f8; border: 1px solid #2a2f3a; }
+  .card { background: #1a1d24; border: 1px solid #2a2f3a; border-radius: 12px; padding: 12px; margin-top: 10px; }
+  #orig { color: #9aa3b2; font-size: 16px; min-height: 20px; }
+  #tr { font-size: 22px; font-weight: 600; margin-top: 6px; min-height: 28px; }
+  #info { font-size: 13px; color: #9aa3b2; margin: 8px 0; }
+  #score { font-size: 14px; margin: 8px 0; white-space: pre-line; }
   pre { background: #1a1d24; border: 1px solid #2a2f3a; border-radius: 10px; padding: 10px; font-size: 12px;
-    white-space: pre-wrap; max-height: 45vh; overflow: auto; margin: 8px 0 0; -webkit-user-select: text; user-select: text; }
+    white-space: pre-wrap; max-height: 40vh; overflow: auto; margin: 8px 0 0; -webkit-user-select: text; user-select: text; }
 </style>
 </head>
 <body>
-<h1>Speech Lab · Step 4</h1>
+<h1>Speech Lab · Step 5</h1>
 <div class="sub">Separate test page. It does not change your translator.</div>
 
 <div class="step">
-  <b>Step 4: confirm the voice-cue fix, and test what the translator needs</b>
-  <p>Step 3: the voice cue was 4/4. Now three checks, one change each:</p>
-  <p><b>A</b> · Voice cue again, 6 sessions, to confirm it's reliable.<br>
-  <b>B</b> · Silent cue: same, but the cue is spoken at volume 0. Can we skip the audible "ok"?<br>
-  <b>C</b> · Voice cue + <b>you tap Stop</b> when finished (like the translator's buttons), instead of Safari ending it.</p>
-  <p>How: pick a method, do <b>6 sessions</b>, then the next. In C, tap the yellow button again to stop after your sentence.</p>
-  <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
-    <button class="small m" data-m="tts">A · Voice cue</button>
-    <button class="small m" data-m="silent">B · Silent cue</button>
-    <button class="small m" data-m="stop">C · Cue + you stop</button>
+  <b>Step 5: the full translator flow with the silent-cue fix</b>
+  <p>Tap <b>Me</b> or <b>Them</b> once, speak, then pause: it stops by itself. It translates, then tap <b>▶ Play</b>.
+  There is no Stop button on purpose (stopping is what breaks the mic).</p>
+  <p><b>Run 1</b>: cue "Normal". Do 6 turns: Me, Play, Them, Play, Me, Play… <b>Run 2</b>: cue "Fast", 6 more turns. Then copy the log.</p>
+  <div class="grid">
+    <button class="small cue" data-c="normal">Cue: Normal</button>
+    <button class="small cue" data-c="fast">Cue: Fast</button>
   </div>
-  <p id="mdesc" style="font-size:13px;color:#9aa3b2"></p>
+  <p style="margin-top:10px">Their language:</p>
+  <select id="lang">
+    <option value="ms-MY|ms">Malay</option>
+    <option value="zh-CN|zh-CN">Chinese (Mandarin)</option>
+    <option value="th-TH|th">Thai</option>
+  </select>
 </div>
 
-<button id="go">▶ Start session 1</button>
+<div class="grid">
+  <button id="me">🎤 Me<br><small>English</small></button>
+  <button id="them">🎤 Them<br><small id="themLbl">Malay</small></button>
+</div>
+<div class="card">
+  <div id="orig">Tap a button and speak.</div>
+  <div id="tr"></div>
+</div>
+<button id="play" disabled>▶ Play</button>
+
 <div id="score"></div>
 <div id="info"></div>
 <div class="grid">
@@ -57,20 +73,12 @@
 {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const $ = id => document.getElementById(id);
-  const ua = navigator.userAgent;
-  const ios = (ua.match(/OS (\d+[_\d]*) like Mac/) || [])[1];
+  const ios = (navigator.userAgent.match(/OS (\d+[_\d]*) like Mac/) || [])[1];
   $("info").textContent = "iOS " + (ios ? ios.replace(/_/g, ".") : "?") + " · speech API: " + (SR ? "yes" : "NO");
 
-  const DESC = {
-    tts:    "Phone says \"ok\", listening starts when it finishes. Say one sentence, stay quiet; Safari ends it.",
-    silent: "Same, but the \"ok\" is played at volume 0 (you should hear nothing).",
-    stop:   "Phone says \"ok\", you speak, then YOU tap the yellow button to stop (no waiting for Safari)."
-  };
-  let current = null;
-  let method = "tts", session = 0, running = false, t0 = 0, lastEnd = 0, gotWords = false;
-  const tally = { tts: [0, 0], silent: [0, 0], stop: [0, 0] };   // [heard, silent]
+  let cue = "normal", busy = false, turn = 0, t0 = 0, last = null;
+  const tally = { normal: [0, 0], fast: [0, 0] };
   const logLines = [];
-
   function log(msg) {
     const t = t0 ? ((performance.now() - t0) / 1000).toFixed(2).padStart(6) + "s  " : "";
     logLines.push(t + msg);
@@ -78,73 +86,107 @@
     $("log").scrollTop = $("log").scrollHeight;
   }
   function score() {
-    const n = { tts: "A Voice cue", silent: "B Silent cue", stop: "C Cue + you stop" };
-    $("score").textContent = Object.keys(tally).map(k => n[k] + ": " + tally[k][0] + " heard / " + tally[k][1] + " silent").join("\n");
-    $("score").style.whiteSpace = "pre-line";
+    $("score").textContent = "Cue Normal: " + tally.normal[0] + " heard / " + tally.normal[1] + " silent\n" +
+                             "Cue Fast: " + tally.fast[0] + " heard / " + tally.fast[1] + " silent";
   }
-  function pick(m) {
-    method = m;
-    document.querySelectorAll(".m").forEach(b => b.classList.toggle("on", b.dataset.m === m));
-    $("mdesc").textContent = DESC[m];
+  function pickCue(c) {
+    cue = c;
+    document.querySelectorAll(".cue").forEach(b => b.classList.toggle("on", b.dataset.c === c));
   }
-  document.querySelectorAll(".m").forEach(b => b.onclick = () => { pick(b.dataset.m); log(""); log("##### Method: " + b.textContent + " #####"); });
-  pick("tts"); score();
+  document.querySelectorAll(".cue").forEach(b => b.onclick = () => { pickCue(b.dataset.c); log(""); log("##### Cue: " + cue + " #####"); });
+  pickCue("normal"); score();
+  $("lang").onchange = () => $("themLbl").textContent = $("lang").selectedOptions[0].text;
 
-  // --- one listening session, exactly as in Step 1/2 ---
-  function listen() {
-    const r = new SR(); current = r;
-    r.lang = "en-US"; r.continuous = false; r.interimResults = true;
-    r.addEventListener("start", () => {
-      const lat = (performance.now() - t0) / 1000;
-      log("start (" + lat.toFixed(2) + " s after start() call)");
-    });
-    ["audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]
-      .forEach(ev => r.addEventListener(ev, () => log(ev)));
+  function lock(on, btn) {
+    busy = on;
+    ["me", "them"].forEach(id => { $(id).disabled = on; $(id).classList.remove("busy"); });
+    if (on && btn) { btn.disabled = false; btn.classList.add("busy"); }
+  }
+
+  // 1) silent cue  2) listen (Safari ends it)  3) translate
+  function turnStart(side) {
+    if (!SR || busy) return;
+    turn++; t0 = performance.now();
+    const them = $("lang").value.split("|");
+    const from = side === "me" ? { sr: "en-US", tr: "en" } : { sr: them[0], tr: them[1] };
+    const to   = side === "me" ? { sr: them[0], tr: them[1] } : { sr: "en-US", tr: "en" };
+    const btn = $(side);
+    lock(true, btn);
+    $("orig").textContent = "Getting ready…"; $("tr").textContent = ""; $("play").disabled = true;
+    log("");
+    log("===== TURN " + turn + " · " + side.toUpperCase() + " (" + from.sr + " → " + to.sr + ") · cue " + cue + " =====");
+
+    const u = new SpeechSynthesisUtterance(cue === "fast" ? "." : "ok");
+    u.lang = "en-US"; u.volume = 0;
+    if (cue === "fast") u.rate = 2;
+    let done = false;
+    const go = why => {
+      if (done) return; done = true;
+      log("silent cue finished (" + why + ")" + (why === "end event" && (performance.now() - t0) / 1000 < 1.2 && cue === "normal" ? "  ⚠ cue unusually short" : ""));
+      listen(side, from, to, btn);
+    };
+    u.onend = () => go("end event");
+    setTimeout(() => go("timeout 3 s"), 3000);
+    try { speechSynthesis.speak(u); log("silent cue playing"); } catch (e) { log("cue failed: " + e.message); go("error"); }
+  }
+
+  function listen(side, from, to, btn) {
+    const r = new SR();
+    r.lang = from.sr; r.continuous = false; r.interimResults = true;
+    const tStart = performance.now();
+    let heard = "", gotWords = false;
+    btn.innerHTML = "🎤 Listening…<br><small>speak, then pause</small>";
+    $("orig").textContent = "Listening… speak, then pause.";
+    r.addEventListener("start", () => log("start (" + ((performance.now() - tStart) / 1000).toFixed(2) + " s after start() call)"));
+    ["audiostart", "speechstart", "speechend"].forEach(ev => r.addEventListener(ev, () => log(ev)));
     r.onresult = e => {
-      const res = e.results[e.results.length - 1];
-      gotWords = true;
-      log("result" + (res.isFinal ? " (final)" : "") + ": \"" + res[0].transcript + "\"");
+      heard = Array.from(e.results).map(x => x[0].transcript).join(" ").trim();
+      gotWords = !!heard;
+      $("orig").textContent = heard;
+      if (e.results[e.results.length - 1].isFinal) log("result (final): \"" + heard + "\"");
     };
     r.onerror = e => log("error: " + e.error + (e.message ? " (" + e.message + ")" : ""));
     r.onend = () => {
       log("end → " + (gotWords ? "✅ HEARD WORDS" : "❌ SILENT"));
-      tally[method][gotWords ? 0 : 1]++; score();
-      running = false; lastEnd = Date.now();
-      $("go").classList.remove("busy"); $("go").textContent = "▶ Start session " + (session + 1);
+      tally[cue][gotWords ? 0 : 1]++; score();
+      btn.innerHTML = side === "me" ? "🎤 Me<br><small>English</small>" : "🎤 Them<br><small id=\"themLbl\">" + $("lang").selectedOptions[0].text + "</small>";
+      if (gotWords) translate(heard, from, to);
+      else { $("orig").textContent = "Didn't hear anything. Try again."; lock(false); }
     };
-    if (method === "stop") $("go").textContent = "⏹ Tap to stop when finished";
-    try { r.start(); log("start() called"); } catch (e) { log("start() threw: " + e.message); running = false; }
-    const mine = session;
-    setTimeout(() => { if (running && session === mine) log("…20 s and Safari has not ended the session"); }, 20000);
+    try { r.start(); log("start() called"); } catch (e) { log("start() threw: " + e.message); lock(false); }
   }
 
-  $("go").onclick = async () => {
-    if (running && method === "stop" && current) { log("stop() called by you"); try { current.stop(); } catch (x) {} return; }
-    if (!SR || running) return;
-    running = true; gotWords = false; session++;
-    const gap = lastEnd ? ((Date.now() - lastEnd) / 1000).toFixed(1) + " s since last" : "first since page load";
-    t0 = performance.now();
-    log("");
-    log("===== SESSION " + session + " · method " + method + " · " + gap + " =====");
-    $("go").textContent = "🎤 Listening… speak, then stay quiet"; $("go").classList.add("busy");
+  async function translate(text, from, to) {
+    $("tr").textContent = "Translating…";
+    const a = performance.now();
+    try {
+      const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + encodeURIComponent(from.tr + "|" + to.tr);
+      const j = await (await fetch(url)).json();
+      const out = j.responseData && j.responseData.translatedText;
+      if (!out) throw new Error(j.responseDetails || "no translation");
+      $("tr").textContent = out;
+      last = { text: out, lang: to.sr };
+      $("play").disabled = false; $("play").textContent = "▶ Play";
+      log("translated in " + ((performance.now() - a) / 1000).toFixed(2) + " s: \"" + out + "\"");
+    } catch (e) { $("tr").textContent = ""; log("translate failed: " + e.message); }
+    lock(false);
+  }
 
-    {
-      try {
-        const u = new SpeechSynthesisUtterance("ok");
-        u.lang = "en-US";
-        if (method === "silent") u.volume = 0;
-        let done = false;
-        const go = why => { if (done) return; done = true; log("voice cue finished (" + why + ")"); t0 = performance.now(); listen(); };
-        u.onend = () => go("end event");
-        setTimeout(() => go("timeout 3 s"), 3000);
-        speechSynthesis.speak(u);
-        log("voice cue \"ok\" playing" + (method === "silent" ? " at volume 0" : ""));
-      } catch (e) { log("voice cue failed: " + e.message); listen(); }
-    }
+  $("play").onclick = () => {
+    if (!last || busy) return;
+    const u = new SpeechSynthesisUtterance(last.text);
+    u.lang = last.lang;
+    const a = performance.now();
+    u.onend = () => log("playback finished (" + ((performance.now() - a) / 1000).toFixed(2) + " s)");
+    speechSynthesis.speak(u);
+    log("▶ Play");
+    $("play").textContent = "🔁 Replay";
   };
+  $("me").onclick = () => turnStart("me");
+  $("them").onclick = () => turnStart("them");
 
   $("copy").onclick = async () => {
-    const text = "Speech Lab Step 4 · " + $("info").textContent + "\n" + $("score").textContent + "\n" + logLines.join("\n");
+    const text = "Speech Lab Step 5 · " + $("info").textContent + "\n" + $("score").textContent + "\n" + logLines.join("\n");
     try { await navigator.clipboard.writeText(text); $("copy").textContent = "✅ Copied"; }
     catch (e) { const s = getSelection(), r = document.createRange(); r.selectNodeContents($("log")); s.removeAllRanges(); s.addRange(r); $("copy").textContent = "Selected, tap Copy"; }
     setTimeout(() => $("copy").textContent = "📋 Copy log", 2000);
