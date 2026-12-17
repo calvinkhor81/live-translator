@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speech Lab</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0f1115; color: #f2f4f8;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #9aa3b2; font-size: 13px; margin-bottom: 14px; line-height: 1.4; }
+  .step { background: #1a1d24; border: 1px solid #2a2f3a; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+  .step b { font-size: 15px; }
+  .step p { margin: 6px 0 0; font-size: 14px; color: #c9cfda; line-height: 1.4; }
+  button { width: 100%; padding: 16px; font-size: 18px; font-weight: 700; border: none; border-radius: 12px;
+    background: #2f7df6; color: #fff; margin-bottom: 8px; }
+  button.busy { background: #e0a100; }
+  button.small { padding: 10px; font-size: 15px; font-weight: 500; background: #2a2f3a; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #info { font-size: 13px; color: #9aa3b2; margin: 6px 0 10px; }
+  #score { font-size: 16px; margin: 8px 0; }
+  pre { background: #1a1d24; border: 1px solid #2a2f3a; border-radius: 10px; padding: 10px; font-size: 12px;
+    white-space: pre-wrap; max-height: 45vh; overflow: auto; margin: 0; -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body>
+<h1>Speech Lab · Step 1</h1>
+<div class="sub">Separate test page. It does not change your translator.</div>
+
+<div class="step">
+  <b>Step 1: bare minimum, let Safari finish by itself</b>
+  <p>No translation, no speaker, no Stop button. Each tap makes a brand-new listener that stops on its own when you pause.
+  Question: can Safari hear you more than once if we never cut it off?</p>
+  <p>How: tap <b>Start</b>, say one short sentence, then stay quiet until the button turns blue again. Repeat 5 times.</p>
+</div>
+
+<button id="go">▶ Start session 1</button>
+<div id="score">Sessions: 0 · heard words: 0 · silent: 0</div>
+<div id="info"></div>
+<div class="row">
+  <button class="small" id="copy">📋 Copy log</button>
+  <button class="small" id="clear">Clear log</button>
+</div>
+<pre id="log"></pre>
+
+<script>
+{
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const $ = id => document.getElementById(id);
+  const ua = navigator.userAgent;
+  const ios = (ua.match(/OS (\d+[_\d]*) like Mac/) || [])[1];
+  $("info").textContent = "iOS " + (ios ? ios.replace(/_/g, ".") : "?") + " · speech API: " + (SR ? "yes" : "NO");
+
+  let session = 0, heardCount = 0, silentCount = 0, running = false, t0 = 0, lastEnd = 0, gotWords = false;
+  const logLines = [];
+  function log(msg) {
+    const t = t0 ? ((performance.now() - t0) / 1000).toFixed(2).padStart(6) + "s  " : "";
+    logLines.push(t + msg);
+    $("log").textContent = logLines.join("\n");
+    $("log").scrollTop = $("log").scrollHeight;
+  }
+  function score() {
+    $("score").textContent = "Sessions: " + session + " · heard words: " + heardCount + " · silent: " + silentCount;
+  }
+
+  $("go").onclick = () => {
+    if (!SR || running) return;
+    running = true; gotWords = false; session++;
+    const gap = lastEnd ? ((Date.now() - lastEnd) / 1000).toFixed(1) + " s since last session" : "first session since page load";
+    t0 = performance.now();
+    log("");
+    log("===== SESSION " + session + " (" + gap + ") =====");
+    $("go").textContent = "🎤 Listening… speak, then stay quiet"; $("go").classList.add("busy");
+
+    const r = new SR();                 // brand-new listener every time
+    r.lang = "en-US";
+    r.continuous = false;               // Safari ends it after you pause
+    r.interimResults = true;
+    ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]
+      .forEach(ev => r.addEventListener(ev, () => log(ev)));
+    r.onresult = e => {
+      const res = e.results[e.results.length - 1];
+      gotWords = true;
+      log("result" + (res.isFinal ? " (final)" : "") + ": \"" + res[0].transcript + "\"");
+    };
+    r.onerror = e => log("error: " + e.error + (e.message ? " (" + e.message + ")" : ""));
+    r.onend = () => {
+      log("end → " + (gotWords ? "✅ HEARD WORDS" : "❌ SILENT"));
+      gotWords ? heardCount++ : silentCount++;
+      score();
+      running = false; lastEnd = Date.now();
+      $("go").textContent = "▶ Start session " + (session + 1); $("go").classList.remove("busy");
+    };
+    try { r.start(); log("start() called"); }
+    catch (e) { log("start() threw: " + e.message); running = false; }
+
+    // Safety: if nothing ends within 20 s, say so (we still never call stop/abort).
+    const mine = session;
+    setTimeout(() => { if (running && session === mine) log("…20 s and Safari has not ended the session"); }, 20000);
+  };
+
+  $("copy").onclick = async () => {
+    const text = "Speech Lab Step 1 · " + $("info").textContent + "\n" + $("score").textContent + "\n" + logLines.join("\n");
+    try { await navigator.clipboard.writeText(text); $("copy").textContent = "✅ Copied"; }
+    catch (e) { const s = getSelection(), r = document.createRange(); r.selectNodeContents($("log")); s.removeAllRanges(); s.addRange(r); $("copy").textContent = "Selected, tap Copy"; }
+    setTimeout(() => $("copy").textContent = "📋 Copy log", 2000);
+  };
+  $("clear").onclick = () => { logLines.length = 0; $("log").textContent = ""; };
+}
+</script>
+</body>
+</html>
