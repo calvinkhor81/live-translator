@@ -16,6 +16,8 @@
     background: #2f7df6; color: #fff; margin-bottom: 8px; }
   button.busy { background: #e0a100; }
   button.small { padding: 10px; font-size: 15px; font-weight: 500; background: #2a2f3a; }
+  button.small.on { background: #2f7df6; }
+  button:disabled { opacity: .45; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   #info { font-size: 13px; color: #9aa3b2; margin: 6px 0 10px; }
   #score { font-size: 16px; margin: 8px 0; }
@@ -24,14 +26,21 @@
 </style>
 </head>
 <body>
-<h1>Speech Lab · Step 1</h1>
+<h1>Speech Lab · Step 2</h1>
 <div class="sub">Separate test page. It does not change your translator.</div>
 
 <div class="step">
-  <b>Step 1: bare minimum, let Safari finish by itself</b>
-  <p>No translation, no speaker, no Stop button. Each tap makes a brand-new listener that stops on its own when you pause.
-  Question: can Safari hear you more than once if we never cut it off?</p>
-  <p>How: tap <b>Start</b>, say one short sentence, then stay quiet until the button turns blue again. Repeat 5 times.</p>
+  <b>Step 2: does the mic need a rest after each session?</b>
+  <p>Same bare test as Step 1. Only change: after each session the Start button is locked for the rest time you pick below.
+  Question: how long must the mic rest before the next session hears you?</p>
+  <p>How: pick a rest time, do <b>4 sessions</b> (one sentence each, then quiet). Then pick the next rest time and repeat. Copy the log at the end.</p>
+  <p style="margin-top:10px">Rest time after each session:</p>
+  <div class="row" style="grid-template-columns:repeat(4,1fr);margin-top:6px">
+    <button class="small gap" data-s="5">5 s</button>
+    <button class="small gap" data-s="10">10 s</button>
+    <button class="small gap" data-s="20">20 s</button>
+    <button class="small gap" data-s="40">40 s</button>
+  </div>
 </div>
 
 <button id="go">▶ Start session 1</button>
@@ -51,7 +60,7 @@
   const ios = (ua.match(/OS (\d+[_\d]*) like Mac/) || [])[1];
   $("info").textContent = "iOS " + (ios ? ios.replace(/_/g, ".") : "?") + " · speech API: " + (SR ? "yes" : "NO");
 
-  let session = 0, heardCount = 0, silentCount = 0, running = false, t0 = 0, lastEnd = 0, gotWords = false;
+  let rest = 5, session = 0, heardCount = 0, silentCount = 0, running = false, t0 = 0, lastEnd = 0, gotWords = false;
   const logLines = [];
   function log(msg) {
     const t = t0 ? ((performance.now() - t0) / 1000).toFixed(2).padStart(6) + "s  " : "";
@@ -63,19 +72,32 @@
     $("score").textContent = "Sessions: " + session + " · heard words: " + heardCount + " · silent: " + silentCount;
   }
 
+  document.querySelectorAll(".gap").forEach(b => b.onclick = () => {
+    rest = +b.dataset.s;
+    document.querySelectorAll(".gap").forEach(x => x.classList.toggle("on", x === b));
+    log("");
+    log("##### Rest time set to " + rest + " s #####");
+  });
+  document.querySelector('.gap[data-s="5"]').classList.add("on");
+
+  let startAt = 0;
   $("go").onclick = () => {
     if (!SR || running) return;
     running = true; gotWords = false; session++;
     const gap = lastEnd ? ((Date.now() - lastEnd) / 1000).toFixed(1) + " s since last session" : "first session since page load";
     t0 = performance.now();
     log("");
-    log("===== SESSION " + session + " (" + gap + ") =====");
+    log("===== SESSION " + session + " (" + gap + ", rest setting " + rest + " s) =====");
     $("go").textContent = "🎤 Listening… speak, then stay quiet"; $("go").classList.add("busy");
 
     const r = new SR();                 // brand-new listener every time
     r.lang = "en-US";
     r.continuous = false;               // Safari ends it after you pause
     r.interimResults = true;
+    r.addEventListener("start", () => {
+      const lat = (performance.now() - t0) / 1000;
+      if (lat > 0.5) log("⚠ slow start (" + lat.toFixed(2) + " s): this pattern was 'dead mic' in Step 1");
+    });
     ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]
       .forEach(ev => r.addEventListener(ev, () => log(ev)));
     r.onresult = e => {
@@ -89,7 +111,16 @@
       gotWords ? heardCount++ : silentCount++;
       score();
       running = false; lastEnd = Date.now();
-      $("go").textContent = "▶ Start session " + (session + 1); $("go").classList.remove("busy");
+      $("go").classList.remove("busy");
+      // Lock the button for the chosen rest time
+      let left = rest; $("go").disabled = true;
+      $("go").textContent = "⏳ Resting… " + left + " s";
+      const tick = setInterval(() => {
+        left--;
+        if (left > 0) { $("go").textContent = "⏳ Resting… " + left + " s"; return; }
+        clearInterval(tick); $("go").disabled = false;
+        $("go").textContent = "▶ Start session " + (session + 1);
+      }, 1000);
     };
     try { r.start(); log("start() called"); }
     catch (e) { log("start() threw: " + e.message); running = false; }
@@ -100,7 +131,7 @@
   };
 
   $("copy").onclick = async () => {
-    const text = "Speech Lab Step 1 · " + $("info").textContent + "\n" + $("score").textContent + "\n" + logLines.join("\n");
+    const text = "Speech Lab Step 2 · " + $("info").textContent + "\n" + $("score").textContent + "\n" + logLines.join("\n");
     try { await navigator.clipboard.writeText(text); $("copy").textContent = "✅ Copied"; }
     catch (e) { const s = getSelection(), r = document.createRange(); r.selectNodeContents($("log")); s.removeAllRanges(); s.addRange(r); $("copy").textContent = "Selected, tap Copy"; }
     setTimeout(() => $("copy").textContent = "📋 Copy log", 2000);
