@@ -65,7 +65,7 @@
 <body>
 
 <header>
-  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v1.8</small></h1>
+  <h1>Live Translator <small style="font-size:12px;color:var(--dim)">v2.0</small></h1>
   <button class="gear" id="gearBtn">⚙ Settings</button>
 </header>
 
@@ -82,13 +82,6 @@
       <button id="engPaid">Paid (Google)</button>
     </div>
   </div>
-  <div class="row">
-    <label>Talk button</label>
-    <div class="seg">
-      <button id="modeTap">Tap to start / stop</button>
-      <button id="modeHold">Hold to talk</button>
-    </div>
-  </div>
   <div class="row" id="freeRow">
     <label for="email">Email (optional, raises limit 5,000 → 50,000 characters/day)</label>
     <input id="email" type="email" placeholder="you@example.com" autocomplete="email">
@@ -99,12 +92,6 @@
     <div class="hint">Saved on this phone only. First 500,000 characters per month free, then US$20 per million.</div>
   </div>
   <div class="row">
-    <label><input type="checkbox" id="autoReset" style="width:auto;margin-right:8px">Auto-reset after each turn (fixes iPhone "works only once")</label>
-  </div>
-  <div class="row">
-    <label><input type="checkbox" id="audioFix" style="width:auto;margin-right:8px">iPhone audio fix (test on/off)</label>
-  </div>
-  <div class="row">
     <label><input type="checkbox" id="diagOn" style="width:auto;margin-right:8px">Show diagnostics (for troubleshooting)</label>
   </div>
 </div>
@@ -112,7 +99,7 @@
 <main>
   <div class="card">
     <div class="who" id="who">Ready</div>
-    <div id="original">Hold a button below and speak.</div>
+    <div id="original">Tap a button, speak, then pause.</div>
     <div id="translation"></div>
     <div id="status"></div>
   </div>
@@ -122,8 +109,8 @@
 </main>
 
 <div class="talk">
-  <button class="hold" id="holdMe">🎤 Hold — Me<small id="meLbl">English</small></button>
-  <button class="hold" id="holdThem">🎤 Hold — Them<small id="themLbl">Malay</small></button>
+  <button class="hold" id="holdMe">🎤 Me<small id="meLbl">English</small></button>
+  <button class="hold" id="holdThem">🎤 Them<small id="themLbl">Malay</small></button>
 </div>
 
 <script>
@@ -188,15 +175,11 @@ $("engPaid").onclick = () => { engine = "paid"; store.set("engine", engine); ref
 $("gearBtn").onclick = () => $("settings").classList.toggle("open");
 refreshLabels(); refreshEngine();
 $("diagOn").checked = store.get("diag", "0") === "1";
-$("audioFix").checked = store.get("afix", "0") === "1";
-$("autoReset").checked = store.get("autoreset", "1") === "1";
-$("autoReset").onchange = e => store.set("autoreset", e.target.checked ? "1" : "0");
-$("audioFix").onchange = e => store.set("afix", e.target.checked ? "1" : "0");
 function showDiag(on) { $("diag").style.display = on ? "" : "none"; $("copyDiag").style.display = on ? "" : "none"; }
 showDiag($("diagOn").checked);
 $("diagOn").onchange = e => { store.set("diag", e.target.checked ? "1" : "0"); showDiag(e.target.checked); };
 $("copyDiag").onclick = async () => {
-  const text = "Live Translator v1.8 diagnostics\n" + $("diag").textContent;
+  const text = "Live Translator v2.0 diagnostics\n" + $("diag").textContent;
   try { await navigator.clipboard.writeText(text); $("copyDiag").textContent = "✅ Copied. Paste it in the chat"; }
   catch (e) {   // fallback: select the text so it can be copied by hand
     const r = document.createRange(); r.selectNodeContents($("diag"));
@@ -220,166 +203,112 @@ if (!SR) {
   status("Opened as a Home Screen app: iPhone may block listening here. If the buttons don't work, open the link in Safari instead.", "warn");
 }
 
-// ===== Listening: copied from Google's Web Speech demo (works on your iPhone) =====
-// One recognizer made at page load, continuous = true, started by a tap.
-let heard = "", finalText = "", listening = false, turn = null, releasedAt = 0;
-let turnId = 0, turnDone = true, gotStart = false, startWatch = 0, endWatch = 0, activeBtn = null;
+// ===== Listening (v2.0) =====
+// Built from Speech Lab Steps 1–5 on iOS 18.7:
+//  • Safari leaves the mic half-armed after each session → we play a silent,
+//    fast speech cue first, which re-arms it (24/24 turns in Step 5).
+//  • Stopping a session ourselves breaks the mic until Safari is closed
+//    (Step 4 test C) → there is NO stop: Safari ends the turn when you pause.
+let heard = "", listening = false, turn = null, releasedAt = 0, activeBtn = null, gotWords = false, waitTimer = 0;
 
 let t0log = 0;
 function log(msg) {
   const box = $("diag"); if (!box) return;
   const t = t0log ? ((performance.now() - t0log) / 1000).toFixed(2) + "s " : "";
-  box.textContent = (t + msg + "\n" + box.textContent).split("\n").slice(0, 14).join("\n");
+  box.textContent = (t + msg + "\n" + box.textContent).split("\n").slice(0, 30).join("\n");
 }
 
-let actx = null;
-function wakeAudio() {
-  if (!$("audioFix").checked) return;
-  try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    actx.resume();
-    const s = actx.createBufferSource();
-    s.buffer = actx.createBuffer(1, 1103, 22050);
-    s.connect(actx.destination); s.start(0);
-    log("audio wake (silent clip)");
-  } catch (e) { log("audio wake failed: " + e.message); }
-}
-function setAudioSession(type) {
-  if (!$("audioFix").checked) return;
-  try { if (navigator.audioSession) { navigator.audioSession.type = type; log("audioSession=" + type); } } catch (e) {}
+const BTN_LABEL = { me: "🎤 Me", them: "🎤 Them" };
+function lockButtons(on, btn) {
+  ["holdMe", "holdThem"].forEach(id => { $(id).disabled = on; $(id).classList.remove("active"); });
+  if (on && btn) { btn.disabled = false; btn.classList.add("active"); }
 }
 
-const recognition = SR ? new SR() : null;
-if (recognition) {
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.onstart = () => { gotStart = true; log("onstart"); };
-  recognition.onaudiostart = () => { gotStart = true; log("audiostart"); };
-  recognition.onresult = ev => {
-    let interim = "";
-    for (let i = ev.resultIndex; i < ev.results.length; ++i) {
-      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
-      else interim += ev.results[i][0].transcript;
-    }
-    heard = (finalText + " " + interim).replace(/\s+/g, " ").trim();
-    $("original").textContent = heard || "Listening…";
-    if (!gotStart) gotStart = true;
-    log("result: \"" + heard.slice(-40) + "\"");
-  };
-  recognition.onerror = ev => {
-    log("error: " + ev.error);
-    if (ev.error === "not-allowed" || ev.error === "service-not-allowed")
-      status("Speech recognition blocked (" + ev.error + "). Allow the microphone and turn on Dictation in Settings › General › Keyboard.", "err");
-    else if (ev.error === "network") status("No internet for speech recognition.", "err");
-    else if (ev.error === "audio-capture") status("No microphone found (audio-capture).", "err");
-    else if (ev.error !== "no-speech" && ev.error !== "aborted") status("Listening error: " + ev.error, "err");
-  };
-  recognition.onend = () => { log("onend"); endTurn(); };
-}
-
-function startListening(direction, btn) {
-  if (!recognition || listening) return;
-  listening = true; heard = ""; finalText = ""; activeBtn = btn;
-  turnDone = false; turnId++; gotStart = false; t0log = performance.now();
-  btn.classList.add("active");
+function startTurn(direction, btn) {
+  if (!SR) return;
+  if (listening) {   // tapping again must NOT stop it (that breaks the iPhone mic)
+    status("Still listening. Just pause and it stops by itself.", "warn");
+    return;
+  }
+  listening = true; heard = ""; gotWords = false; activeBtn = btn;
+  t0log = performance.now();
   const from = direction === "me" ? LANGS[myLang.value] : LANGS[theirLang.value];
   const to   = direction === "me" ? LANGS[theirLang.value] : LANGS[myLang.value];
   turn = { direction, from, to };
+  lockButtons(true, btn);
   $("who").textContent = (direction === "me" ? "Me" : "Them") + " · " + from.name + " → " + to.name;
-  $("original").textContent = "Listening…";
+  $("original").textContent = "Getting ready…";
   $("translation").textContent = "";
   $("play").disabled = true; $("play").textContent = "▶ Play";
-  status(tapMode() ? "Listening. Tap the button again when you finish." : "");
-  try { if (speechSynthesis.speaking) speechSynthesis.cancel(); } catch (e) {}
-  wakeAudio();
-  setAudioSession("play-and-record");
-  recognition.lang = from.speech;
-  try { recognition.start(); log("start() lang=" + from.speech); }
-  catch (e) { log("start() threw: " + e.message); try { recognition.abort(); } catch (x) {} }
-  const id = turnId;
-  clearTimeout(startWatch);
-  startWatch = setTimeout(() => {
-    if (id !== turnId || gotStart || turnDone) return;
-    log("no start event in 2s");
-    status("Microphone didn't start. Pull down to reload the page, then try again.", "err");
-    try { recognition.abort(); } catch (e) {}
-    endTurn();
-  }, 2000);
+  status("");
+  log("── turn: " + direction + " (" + from.speech + " → " + to.speech + ")");
+
+  // 1) Silent, fast cue: re-arms the iPhone's audio before listening.
+  let done = false;
+  const go = why => { if (done) return; done = true; log("silent cue done (" + why + ")"); listen(from, btn); };
+  try {
+    if (speechSynthesis.speaking) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(".");
+    u.lang = "en-US"; u.volume = 0; u.rate = 2;
+    u.onend = () => go("end event");
+    speechSynthesis.speak(u);
+  } catch (e) { log("cue failed: " + e.message); go("error"); }
+  setTimeout(() => go("timeout"), 2000);
 }
 
-function stopListening() {
-  if (!listening) return;
-  listening = false;
-  activeBtn && activeBtn.classList.remove("active");
-  releasedAt = performance.now();
-  $("original").textContent = heard || "…";
-  try { recognition.stop(); log("stop()"); } catch (e) {}
-  const id = turnId;
-  clearTimeout(endWatch);
-  endWatch = setTimeout(() => {   // phone never sent "end": finish anyway
-    if (id !== turnId || turnDone) return;
-    log("no end event in 1.5s, forcing");
-    try { recognition.abort(); } catch (e) {}
-    endTurn();
-  }, 1500);
+// 2) Listen. Safari decides when the turn ends (about 2 s after you stop talking).
+function listen(from, btn) {
+  const r = new SR();
+  r.lang = from.speech; r.continuous = false; r.interimResults = true;
+  btn.firstChild.textContent = "🎤 Listening…";
+  $("original").textContent = "Listening… speak, then pause.";
+  r.onstart = () => log("start");
+  r.onaudiostart = () => log("audiostart");
+  r.onspeechstart = () => { log("speechstart"); clearTimeout(waitTimer); };
+  r.onresult = e => {
+    heard = Array.from(e.results).map(x => x[0].transcript).join(" ").trim();
+    gotWords = !!heard;
+    $("original").textContent = heard || "Listening…";
+    if (e.results[e.results.length - 1].isFinal) { releasedAt = performance.now(); log("final: \"" + heard + "\""); }
+  };
+  r.onerror = e => {
+    log("error: " + e.error + (e.message ? " (" + e.message + ")" : ""));
+    if (e.error === "not-allowed" || e.error === "service-not-allowed")
+      status("Microphone blocked. Allow the microphone and turn on Dictation in Settings › General › Keyboard.", "err");
+    else if (e.error === "network") status("No internet for speech recognition.", "err");
+  };
+  r.onend = () => { log("end → " + (gotWords ? "heard words" : "silent")); endTurn(); };
+  try { r.start(); log("start() called"); }
+  catch (e) { log("start() threw: " + e.message); endTurn(); return; }
+  // If no voice is detected for 10 s, explain what's happening (we still never stop it).
+  clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => {
+    if (listening && !gotWords)
+      status("No voice detected yet. If this keeps happening, close Safari fully (swipe it away) and reopen.", "warn");
+  }, 10000);
 }
 
 function endTurn() {
-  if (turnDone) return;
-  turnDone = true;
-  clearTimeout(startWatch); clearTimeout(endWatch);
-  if (listening) { listening = false; releasedAt = performance.now(); }
-  activeBtn && activeBtn.classList.remove("active");
-  setAudioSession("auto");
-  const text = heard;
-  if (!text) {
-    log("turn ended with no words");
-    if (!$("status").textContent || /^Listening\./.test($("status").textContent))
-      status("Didn't catch that. Try again and speak after the button lights up.", "warn");
-    $("original").textContent = "Press a button below and speak.";
-    resetPage("after empty turn");
+  if (!listening) return;
+  listening = false;
+  clearTimeout(waitTimer);
+  activeBtn.firstChild.textContent = activeBtn === $("holdMe") ? BTN_LABEL.me : BTN_LABEL.them;
+  lockButtons(false);
+  if (!releasedAt || !gotWords) releasedAt = performance.now();
+  if (!heard) {
+    if (!$("status").textContent || /^Still listening/.test($("status").textContent))
+      status("Didn't catch that. Tap and try again.", "warn");
+    $("original").textContent = "Tap a button, speak, then pause.";
     return;
   }
   status("");
-  $("original").textContent = text;
-  doTranslate(text, turn);
+  $("original").textContent = heard;
+  doTranslate(heard, turn);
 }
 
-// ===== Buttons: "Tap" mode (exactly like Google's demo) or "Hold" mode =====
-function tapMode() { return store.get("mode", "tap") === "tap"; }
-function refreshMode() {
-  const tap = tapMode();
-  $("modeTap").classList.toggle("on", tap);
-  $("modeHold").classList.toggle("on", !tap);
-  $("holdMe").firstChild.textContent = (tap ? "🎤 Tap — Me" : "🎤 Hold — Me");
-  $("holdThem").firstChild.textContent = (tap ? "🎤 Tap — Them" : "🎤 Hold — Them");
-}
-$("modeTap").onclick = () => { store.set("mode", "tap"); refreshMode(); };
-$("modeHold").onclick = () => { store.set("mode", "hold"); refreshMode(); };
-
-function bindButton(btn, direction) {
-  // Tap mode: a normal click, like the demo. Tap to start, tap again to stop.
-  btn.addEventListener("click", () => {
-    if (!tapMode()) return;
-    log("tap");
-    if (listening) { if (activeBtn === btn) stopListening(); return; }
-    startListening(direction, btn);
-  });
-  // Hold mode: press to start, let go to stop.
-  const down = e => { if (tapMode()) return; e.preventDefault(); log("pressed (" + e.type + ")"); startListening(direction, btn); };
-  const up = e => { if (tapMode()) return; e.preventDefault(); if (activeBtn !== btn) return; log("released (" + e.type + ")"); stopListening(); };
-  if ("ontouchstart" in window) {
-    btn.addEventListener("touchstart", down, { passive: false });
-    btn.addEventListener("touchend", up, { passive: false });
-  } else {
-    btn.addEventListener("pointerdown", down);
-    btn.addEventListener("pointerup", up);
-  }
-  btn.addEventListener("contextmenu", e => e.preventDefault());
-}
-bindButton($("holdMe"), "me");
-bindButton($("holdThem"), "them");
-refreshMode();
+$("holdMe").addEventListener("click", () => startTurn("me", $("holdMe")));
+$("holdThem").addEventListener("click", () => startTurn("them", $("holdThem")));
+["holdMe", "holdThem"].forEach(id => $(id).addEventListener("contextmenu", e => e.preventDefault()));
 
 // ---------- Translation ----------
 async function translateFree(text, from, to) {
@@ -428,7 +357,6 @@ async function doTranslate(text, t) {
     $("translation").textContent = "";
     status(e.message || "Translation failed.", "err");
   }
-  resetPage("after translation");
 }
 
 // ---------- Speaking (waits for tap) ----------
@@ -446,59 +374,20 @@ function checkVoice(lang) {
 try { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => {}; } catch (e) {}
 
 $("play").onclick = () => {
-  if (!lastResult) return;
+  if (!lastResult || listening) return;
   try {
-    speechSynthesis.cancel();
-    setAudioSession("playback");
+    if (speechSynthesis.speaking) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(lastResult.text);
     u.lang = lastResult.lang;
     const v = pickVoice(lastResult.lang);
     if (v) u.voice = v;
     u.rate = 0.95;
-    u.onend = () => { log("speech finished"); setAudioSession("auto"); resetPage("after playback"); };
+    u.onend = () => log("playback finished");
     speechSynthesis.speak(u);
-    // Backup in case the iPhone never reports the end: check every 0.5 s whether it's still speaking.
-    const began = Date.now();
-    const poll = setInterval(() => {
-      if (Date.now() - began < 800) return;
-      if (!speechSynthesis.speaking || Date.now() - began > 60000) { clearInterval(poll); resetPage("after playback (check)"); }
-    }, 500);
+    log("▶ play");
     $("play").textContent = "🔁 Replay";
   } catch (e) { status("This phone can't speak the translation.", "err"); }
 };
-
-// ---------- Auto-reset ----------
-// iPhone Safari only listens properly once per page load (Google's own demo
-// does the same). So after each turn we save what's on screen, reload the
-// page, and put it all back. The next press then gets a fresh microphone.
-let resetting = false;
-function resetPage(reason) {
-  if (!$("autoReset").checked || resetting) return;
-  resetting = true;
-  log("auto-reset (" + reason + ")");
-  try {
-    sessionStorage.setItem("lt_state", JSON.stringify({
-      at: Date.now(), who: $("who").textContent, original: $("original").textContent,
-      translation: $("translation").textContent, status: $("status").textContent,
-      statusKind: $("status").className, last: lastResult, play: $("play").textContent,
-      diag: $("diag").textContent
-    }));
-  } catch (e) { log("could not save screen: " + e.message); }
-  $("holdMe").disabled = true; $("holdThem").disabled = true;
-  setTimeout(() => location.reload(), 150);
-}
-(function restore() {
-  let s = null;
-  try { s = JSON.parse(sessionStorage.getItem("lt_state") || "null"); sessionStorage.removeItem("lt_state"); } catch (e) {}
-  if (!s) return;
-  $("diag").textContent = s.diag || "";
-  $("who").textContent = s.who; $("original").textContent = s.original;
-  $("translation").textContent = s.translation;
-  status(s.status, s.statusKind);
-  if (s.last) { lastResult = s.last; $("play").disabled = false; $("play").textContent = s.play || "▶ Play"; }
-  t0log = 0;
-  log("page reset done in " + ((Date.now() - s.at) / 1000).toFixed(2) + " s, mic is fresh");
-})();
 </script>
 </body>
 </html>
